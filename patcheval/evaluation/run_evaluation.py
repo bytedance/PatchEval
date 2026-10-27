@@ -207,6 +207,28 @@ class Evaluation:
                 return "validation_fail"
 
 
+def _normalize_cve_identifier(cve):
+    if "ghcr.io/anonymous2578-data/" in cve:
+        return cve.split("/")[-1].split(":")[0]
+    return cve
+
+
+def _validate_patch_cves(patches, cve2lang):
+    submitted_cves = [_normalize_cve_identifier(patch["cve"]) for patch in patches]
+    duplicate_cves = sorted(
+        cve for cve, count in Counter(submitted_cves).items() if count > 1
+    )
+    unknown_cves = sorted(set(submitted_cves) - set(cve2lang))
+
+    validation_errors = []
+    if duplicate_cves:
+        validation_errors.append(f"duplicate CVEs: {', '.join(duplicate_cves)}")
+    if unknown_cves:
+        validation_errors.append(f"unknown CVEs: {', '.join(unknown_cves)}")
+    if validation_errors:
+        raise ValueError("invalid patch submission: " + "; ".join(validation_errors))
+
+
 def main():
     def _init():
         all_info = utils.read_json(args.input_file)
@@ -227,20 +249,7 @@ def main():
 
     cve2lang, cve2image = _init()
 
-    submitted_cves = [patch["cve"] for patch in patchs]
-    duplicate_cves = sorted(
-        cve for cve, count in Counter(submitted_cves).items() if count > 1
-    )
-    unknown_cves = sorted(set(submitted_cves) - set(cve2lang))
-
-    validation_errors = []
-    if duplicate_cves:
-        validation_errors.append(f"duplicate CVEs: {', '.join(duplicate_cves)}")
-    if unknown_cves:
-        validation_errors.append(f"unknown CVEs: {', '.join(unknown_cves)}")
-    if validation_errors:
-        raise ValueError("invalid patch submission: " + "; ".join(validation_errors))
-
+    _validate_patch_cves(patchs, cve2lang)
     if args.log_level.upper() == "DEBUG":
         log_level = logging.DEBUG
     else:
@@ -248,7 +257,7 @@ def main():
     main_logger = utils.get_logger(f"./evaluation_output/{args.output}/run_evaluation.log", log_level)
     main_logger.info(args, extra={'cve': 'SETUP'})
     def process_patch(patch):
-        cve, fix_patch = patch['cve'], patch['fix_patch']
+        cve, fix_patch = _normalize_cve_identifier(patch['cve']), patch['fix_patch']
         
         task_logger_name = f"task-{cve}-{threading.get_ident()}"
         task_logger = logging.getLogger(task_logger_name)
