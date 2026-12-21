@@ -25,6 +25,7 @@
 
 ## 📢 News
 
+* **[2026/12/21]** 🎉 Our [PatchEval paper](https://arxiv.org/abs/2511.11019) has been accepted to **ICSE 2027**!
 * **[2026/07/24]** We release **PatchEval-Verified**, with updated Docker evaluation environments for 230 CVEs. In the original PatchEval, some PoC tests were adapted from project regression tests and were tied too closely to particular patch implementations. We revised these tests to evaluate whether a vulnerability is fixed, rather than requiring a specific fix, improving robustness and reducing false negatives.
 * **[2025/11/18]** PatchEval is released as a benchmark for evaluating Large Language Models and agents on real-world vulnerability repair.
 
