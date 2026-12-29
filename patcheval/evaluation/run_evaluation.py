@@ -93,6 +93,9 @@ class DockerManager:
             stdout, stderr = exec_result.output if exec_result.output else (b'', b'')
             stdout = stdout.decode('utf-8', errors='replace') if stdout else ''
             stderr = stderr.decode('utf-8', errors='replace') if stderr else ''
+            if exec_result.exit_code == 124:
+                timeout_msg = f"\n\n[TIMEOUT] Command execution exceeded the {timeout} second limit and was terminated."
+                stderr += timeout_msg
             print_res = (
                 f"-"*30 + " Standard Output " + "-"*30 + "\n"
                 + f"{stdout if stdout else '<empty>'}\n"
@@ -102,10 +105,6 @@ class DockerManager:
                     f"-"*30 + " Standard Error " + "-"*30 + "\n"
                     + f"{stderr if stderr else '<empty>'}\n"
                 )
-            if exec_result.exit_code == 124:
-                timeout_msg = f"\n\n[TIMEOUT] Command execution exceeded the {timeout} second limit and was terminated."
-                stderr += timeout_msg
-                
             print_res += (
                 f"-"*30 + " Finish Evaluation " + "-"*30 + "\n"
             )
@@ -184,6 +183,9 @@ class Evaluation:
 
 
     def _error_type(self, error_log, language):
+        if "[TIMEOUT]" in error_log:
+            return "timeout_fail"
+
         if "patch does not apply" in error_log:
             return "apply_fail"
 
@@ -194,7 +196,7 @@ class Evaluation:
                 return "validation_fail"
 
         if language == "JavaScript":
-            if "SyntaxError" in error_log or "TypeError" in error_log:
+            if "SyntaxError" in error_log:
                 return "compilation_fail"
             else:
                 return "validation_fail"
