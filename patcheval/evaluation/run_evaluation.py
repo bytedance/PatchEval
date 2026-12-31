@@ -250,29 +250,42 @@ def main():
     main_logger = utils.get_logger(f"./evaluation_output/{args.output}/run_evaluation.log", log_level)
     main_logger.info(args, extra={'cve': 'SETUP'})
     def process_patch(patch):
-        cve, fix_patch = patch['cve'], patch['fix_patch']
-        
-        task_logger_name = f"task-{cve}-{threading.get_ident()}"
-        task_logger = logging.getLogger(task_logger_name)
-        task_logger.setLevel(log_level)
-        task_logger.propagate = False
-        
-        cve_filter = utils.CveContextFilter(cve_id=cve)
-        task_logger.addFilter(cve_filter)
-        
-        main_file_handler = main_logger.handlers[0] 
-        buffer_handler = MemoryHandler(capacity=1024, target=main_file_handler)
-        
-        task_logger.addHandler(buffer_handler)
-        evaluation = Evaluation(logger=task_logger)
-        
-        language = patch.get("language") or cve2lang[cve]
-        image_name = patch.get("image_url") or cve2image.get(cve)
-        if not image_name:
-            raise ValueError(f"missing image_url for {cve}")
-        _, log_dir = utils.creat_patch_file(f"./evaluation_output/{args.output}/logs/{cve}", fix_patch)
+        # Setup lives inside the try so that a setup failure (Docker
+        # unavailable, missing image_url, log dir creation, ...) returns an
+        # error result for this case instead of escaping to the executor
+        # loop and silently dropping the case from the summary.
+        cve = patch.get('cve')
+        language = None
+        image_name = None
+        log_dir = None
         validation_type = None
+        task_logger = main_logger
+        buffer_handler = None
         try:
+            fix_patch = patch['fix_patch']
+
+            task_logger_name = f"task-{cve}-{threading.get_ident()}"
+            task_logger = logging.getLogger(task_logger_name)
+            task_logger.setLevel(log_level)
+            task_logger.propagate = False
+
+            cve_filter = utils.CveContextFilter(cve_id=cve)
+            task_logger.addFilter(cve_filter)
+
+            main_file_handler = main_logger.handlers[0]
+            buffer_handler = MemoryHandler(capacity=1024, target=main_file_handler)
+
+            task_logger.addHandler(buffer_handler)
+
+            # Resolve language/image/log dir before constructing Evaluation
+            # so a setup failure still reports them in the summary.
+            language = patch.get("language") or cve2lang[cve]
+            image_name = patch.get("image_url") or cve2image.get(cve)
+            if not image_name:
+                raise ValueError(f"missing image_url for {cve}")
+            _, log_dir = utils.creat_patch_file(f"./evaluation_output/{args.output}/logs/{cve}", fix_patch)
+
+            evaluation = Evaluation(logger=task_logger)
             run_poc_result, run_poc_msg, validation_type = evaluation.run_evaluation(
                 cve=cve, llm_patch=fix_patch, language=language, test_name="run_evaluation", image_name=image_name
             )
@@ -290,13 +303,18 @@ def main():
         except Exception as e:
             task_logger.error(f"{image_name} RUN ERROR")
             task_logger.error(e)
-            with open(f"{log_dir}/error_output.log", 'w') as f:
-                f.write(str(e))
-            return (cve, language, validation_type, image_name, False, True)  
+            if log_dir:
+                try:
+                    with open(f"{log_dir}/error_output.log", 'w') as f:
+                        f.write(str(e))
+                except OSError:
+                    pass
+            return (cve, language, validation_type, image_name, False, True)
         finally:
-            buffer_handler.flush()
-            buffer_handler.close()
-            task_logger.removeHandler(buffer_handler)
+            if buffer_handler is not None:
+                buffer_handler.flush()
+                buffer_handler.close()
+                task_logger.removeHandler(buffer_handler)
             
     # Multi-threaded execution
     all_results = []

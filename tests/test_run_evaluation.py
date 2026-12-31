@@ -1,5 +1,9 @@
+import argparse
+import json
 import logging
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -16,6 +20,7 @@ try:
 except ImportError:
     sys.modules["tqdm"] = mock.MagicMock()
 
+from evaluation import run_evaluation as run_evaluation_module
 from evaluation.run_evaluation import DockerManager, Evaluation
 
 
@@ -67,6 +72,69 @@ class ErrorTypeTest(unittest.TestCase):
         self.assertEqual(self.evaluation._error_type(log, "Python"), "timeout_fail")
         self.assertEqual(self.evaluation._error_type(log, "JavaScript"), "timeout_fail")
         self.assertEqual(self.evaluation._error_type(log, "Go"), "timeout_fail")
+
+
+class SetupFailureSummaryTest(unittest.TestCase):
+    """A setup failure in process_patch must not drop the case.
+
+    Regression test: setup (e.g. Evaluation construction calling
+    docker.from_env) used to run before the try block, so the exception
+    escaped to the executor loop, no result was recorded, and the summary
+    reported total_cases=1 with "No failures recorded".
+    """
+
+    def test_setup_failure_is_counted_as_execution_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "evaluation_output" / "testout"
+            out_dir.mkdir(parents=True)
+
+            utils = mock.MagicMock()
+            utils.read_json.side_effect = [
+                [{"cve": "CVE-1", "fix_patch": "diff"}],
+                [{
+                    "cve_id": "CVE-1",
+                    "programming_language": "Python",
+                    "image_url": "img:1",
+                }],
+            ]
+            main_logger = logging.getLogger("test-setup-failure-main")
+            main_logger.handlers = [logging.NullHandler()]
+            main_logger.propagate = False
+            utils.get_logger.return_value = main_logger
+            utils.CveContextFilter.return_value = logging.Filter()
+            utils.creat_patch_file.return_value = (None, str(Path(tmp) / "logs"))
+
+            old_cwd = os.getcwd()
+            os.chdir(tmp)
+            try:
+                with mock.patch.dict(sys.modules, {"utils": utils}), \
+                        mock.patch.object(
+                            run_evaluation_module, "Evaluation",
+                            side_effect=RuntimeError("docker unavailable"),
+                        ), \
+                        mock.patch.object(
+                            run_evaluation_module.tqdm, "tqdm",
+                            side_effect=lambda it, total=None: it,
+                        ):
+                    run_evaluation_module.args = argparse.Namespace(
+                        output="testout", patch_file="patches.json",
+                        input_file="dataset.json", log_level="INFO",
+                        max_workers=1,
+                    )
+                    run_evaluation_module.main()
+            finally:
+                os.chdir(old_cwd)
+
+            summary = json.loads((out_dir / "summary.json").read_text())
+            self.assertEqual(summary["poc_evaluation"]["total_cases"], 1)
+            self.assertEqual(summary["poc_evaluation"]["total_success"], 0)
+            breakdown = summary["failure_analysis"]["breakdown"]
+            self.assertEqual(sum(breakdown.values()), 1)
+            self.assertEqual(
+                summary["failure_analysis"]["failed_cves"],
+                {"Python_None": ["CVE-1"]},
+            )
+            self.assertEqual(summary["execution_errors"], ["img:1"])
 
 
 if __name__ == "__main__":
